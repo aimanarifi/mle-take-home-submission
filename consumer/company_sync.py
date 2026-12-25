@@ -5,9 +5,8 @@ read the data from message quese,
 run text embedding,
 and update the database
 """
-
-from email.mime import message
 import os
+import sys
 import asyncio
 import json
 from typing import Final
@@ -15,7 +14,9 @@ from typing import Final
 import aio_pika
 from aio_pika.abc import AbstractIncomingMessage
 from fastembed import TextEmbedding
-import psycopg
+
+sys.path.append('C:\\Users\\arifi\\coding-project\\mle-take-home-submission')
+from database import db
 
 
 
@@ -38,50 +39,11 @@ class EmbeddingGenerator:
         """Generate a text embedding for the given text."""
         return self._embedding_model.embed(text)
 
-class DBClient:
-    """singleton database client class"""
-
-    _db_client: DBClient = None
-    _conn = None
-
-
-    def __new__(cls, *args, **kwargs):
-        if cls._db_client is None:
-            cls._db_client = super().__new__(cls)
-
-            #initialize the database client here
-            #cls._db_client = ...
-        return cls._db_client
-
-    def connect(self):
-        """Connect to the database."""
-        if self._conn is None: 
-            conn = psycopg.connect(
-            host=os.environ.get("DB_HOST", "localhost"),
-            dbname =os.environ.get("DB_NAME", "companies"),
-            user=os.environ.get("DB_USER", "postgres"), 
-            password=os.environ.get("DB_PASSWORD", "postgres")
-            )
-
-            self._conn = conn
-
-        return conn
-    
-        pass
-
-    def disconnect(self):
-        """Disconnect from the database."""
-        if self._conn is not None and self._conn.closed == 0:
-            self._conn.close()
-            self._conn = None
-
-    
-
 
 def upsert_company_data(data : any) -> None:
-    """Upsert the company data into the database."""
-
-    db_client = DBClient()
+    """Upsert the company data into the database. Only latest data will be upserted"""
+    
+    db_client = db.DBClient()
     conn = db_client.connect()
 
     #only upsert new or latest data
@@ -167,6 +129,8 @@ async def process_company_data(message: AbstractIncomingMessage, isTest: bool = 
     data["NOB_embedding"] = NOB_embedding
     data["CN_embedding"] = CN_embedding
 
+
+    #update data
     upsert_company_data(data)
 
     return
@@ -191,13 +155,17 @@ async def read_from_queue_and_process_embedding(url:str) -> None:
 
 def main() -> None:
 
-    #port = os.environ.get("RABBITMQ_PORT", "5672")   
-    #rabbitmq_url = os.environ.get("RABBITMQ_URL", f"amqp://guest:guest@localhost:{port}/")
-    #count = asyncio.run(read_from_queue_and_process_embedding(rabbitmq_url))
-    #print(f"processed {count} company data")
+    port = os.environ.get("RABBITMQ_PORT", "5672")   
+    rabbitmq_url = os.environ.get("RABBITMQ_URL", f"amqp://guest:guest@localhost:{port}/")
+    count = asyncio.run(read_from_queue_and_process_embedding(rabbitmq_url))
+    print(f"processed {count} company data")
 
-    # b'{"type": "company-upserted", "registrationNumber": "SYN-001777", "updatedAt": "2026-08-14T09:00:00+08:00", "data": {"companyName": "Global Maju Packaging Sdn. Bhd.", "natureOfBusiness": "Production of rubber gloves for export", "state": "Negeri Sembilan", "industry": "Manufacturing"}}'
-    asyncio.run(process_company_data(None, isTest=True))
+    #uncomment to test
+    #asyncio.run(process_company_data(None, isTest=True))
+
+    #release all connections
+    dbClient = db.DBClient()
+    dbClient.disconnect()
 
 if __name__ == "__main__":
     main()
