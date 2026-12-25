@@ -9,6 +9,7 @@ import os
 import sys
 import asyncio
 import json
+from datetime import datetime
 from typing import Final
 
 import aio_pika
@@ -39,48 +40,58 @@ class EmbeddingGenerator:
         """Generate a text embedding for the given text."""
         return self._embedding_model.embed(text)
 
-
+def is_valid_date(date_string: str) -> bool:
+    try:
+        datetime.strptime(date_string, "%Y-%m-%dT%H:%M:%S%z")
+        return True
+    except ValueError:
+        return False
+    
 def upsert_company_data(data : any) -> None:
     """Upsert the company data into the database. Only latest data will be upserted"""
     
     db_client = db.DBClient()
     conn = db_client.connect()
 
-    #only upsert new or latest data
-    conn.execute("""
-                INSERT INTO public.companies_info (
-                    reg_no,
-                    name,
-                    business_nature,
-                    industry,
-                    location_state,
-                    business_nature_embedding,
-                    name_embedding,
-                    last_updated
+    try:
+
+        #only upsert new or latest data
+        conn.execute("""
+                    INSERT INTO public.companies_info (
+                        reg_no,
+                        name,
+                        business_nature,
+                        industry,
+                        location_state,
+                        business_nature_embedding,
+                        name_embedding,
+                        last_updated
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (reg_no)
+                    DO UPDATE SET
+                        name = EXCLUDED.name,
+                        business_nature = EXCLUDED.business_nature,
+                        industry = EXCLUDED.industry,
+                        location_state = EXCLUDED.location_state,
+                        business_nature_embedding = EXCLUDED.business_nature_embedding,
+                        name_embedding = EXCLUDED.name_embedding,
+                        last_updated = EXCLUDED.last_updated
+                    WHERE public.companies_info.last_updated < EXCLUDED.last_updated
+                    """
+                , (data["registrationNumber"],
+                    data["data"]["companyName"], 
+                    data["data"]["natureOfBusiness"], 
+                    data["data"]["industry"], 
+                    data["data"]["state"], 
+                    data["NOB_embedding"][0].tolist(),
+                    data["CN_embedding"][0].tolist(),
+                    data["updatedAt"], 
+                    )
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-                ON CONFLICT (reg_no)
-                DO UPDATE SET
-                    name = EXCLUDED.name,
-                    business_nature = EXCLUDED.business_nature,
-                    industry = EXCLUDED.industry,
-                    location_state = EXCLUDED.location_state,
-                    business_nature_embedding = EXCLUDED.business_nature_embedding,
-                    name_embedding = EXCLUDED.name_embedding,
-                    last_updated = EXCLUDED.last_updated
-                WHERE public.companies_info.last_updated < EXCLUDED.last_updated
-                """
-             , (data["registrationNumber"],
-                data["data"]["companyName"], 
-                data["data"]["natureOfBusiness"], 
-                data["data"]["industry"], 
-                data["data"]["state"], 
-                data["NOB_embedding"][0].tolist(),
-                data["CN_embedding"][0].tolist(),
-                data["updatedAt"], 
-                )
-            )
-    comm = conn.commit()
+        comm = conn.commit()
+    except Exception:
+        pass
 
 
 async def process_company_data(message: AbstractIncomingMessage, isTest: bool = False) -> None:
@@ -111,20 +122,46 @@ async def process_company_data(message: AbstractIncomingMessage, isTest: bool = 
         return
 
     #data validation and sanitization
-    if "registrationNumber" not in data:
-        print(f"Skipping data with missing registrationNumber")
-        return
+    mandatory_fields = ["registrationNumber","updatedAt"]
+
+    for field in mandatory_fields:
+
+        if field not in data or data[field] is None:
+            print(f"Skipping data with missing {field}")
+            return
+
+        if field == "updatedAt" and not is_valid_date(data[field]):
+            print("Skipping data with invalid datetime")
+            return
+
+
 
     regNum = data["registrationNumber"]
     if regNum is None or not regNum.startswith("SYN-"):
         print(f"Skipping data with invalid registrationNumber")
         return
 
+
+    #give default value to missing fields
+    optional_fields = ["companyName","natureOfBusiness","industry","state"]
+    if "data" not in data or data["data"] is None:
+        for field in optional_fields:
+            data["data"][field] = ""
+
+    else:
+
+        for field in optional_fields:
+            if field not in data["data"] or data["data"][field] is None:
+                data["data"][field] = ""
+    
+
     #generate embedding
     embedding_model = EmbeddingGenerator();
 
-    NOB_embedding = list(embedding_model.embed(data["data"]["natureOfBusiness"] if "natureOfBusiness" in data["data"] else ""))
-    CN_embedding = list(embedding_model.embed(data["data"]["companyName"] if "companyName" in data["data"] else ""))
+    #need to translate to english as the e
+    NOB_embedding = list(embedding_model.embed(data["data"]["natureOfBusiness"]))
+
+    CN_embedding = list(embedding_model.embed(data["data"]["companyName"]))
 
     data["NOB_embedding"] = NOB_embedding
     data["CN_embedding"] = CN_embedding
