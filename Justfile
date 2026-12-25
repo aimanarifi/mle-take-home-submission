@@ -4,7 +4,7 @@ default: setup
 
 # Install the producer's dependencies.
 setup:
-    uv sync --locked
+    if command -v uv >/dev/null 2>&1; then uv sync --locked; elif command -v uv.exe >/dev/null 2>&1; then uv.exe sync --locked; else echo "uv was not found; install uv or add it to PATH" >&2; exit 127; fi
 
 # Start Postgres (with pgvector) and RabbitMQ, and wait until both are healthy.
 up:
@@ -16,4 +16,4 @@ down:
 
 # Replay the registry feed onto the company-events queue.
 publish:
-    uv run python -m producer.publish
+    if command -v uv >/dev/null 2>&1; then uv run python -m producer.publish; elif command -v uv.exe >/dev/null 2>&1; then uv.exe run python -m producer.publish; else echo "uv was not found; install uv or add it to PATH" >&2; exit 127; fi
